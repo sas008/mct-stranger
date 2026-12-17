@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>MCT STRANGER</title>
+<style>
+  :root { --bg:#f3f4f8; --card:#fff; --text:#1b1d28; --muted:#6b6f80; --line:#e2e4ec; --accent:#5146e5; --them:#eceef5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#101118; --card:#191b24; --text:#eef0f8; --muted:#9a9eb2; --line:#2b2e3c; --accent:#7268ff; --them:#262936; }
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  [hidden] { display:none !important; }
+  body { font:16px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); height:100vh; height:100dvh; }
+  main { max-width:640px; height:100%; margin:0 auto; background:var(--card); display:flex; flex-direction:column; }
+  header { display:flex; justify-content:space-between; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); }
+  h1 { font-size:18px; }
+  .muted { color:var(--muted); font-size:13px; }
+  button { font:inherit; border:0; border-radius:10px; padding:10px 14px; cursor:pointer; background:var(--them); color:var(--text); }
+  button.primary { background:var(--accent); color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  #welcome { flex:1; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; gap:14px; padding:24px; }
+  #welcome h2 { font-size:26px; }
+  #welcome ul { list-style:none; color:var(--muted); font-size:14px; max-width:340px; }
+  #chat { flex:1; min-height:0; display:flex; flex-direction:column; }
+  #status { text-align:center; padding:8px; }
+  #log { flex:1; overflow-y:auto; padding:8px 16px; display:flex; flex-direction:column; gap:8px; }
+  .msg { max-width:80%; padding:8px 12px; border-radius:14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .me { align-self:flex-end; background:var(--accent); color:#fff; }
+  .them { align-self:flex-start; background:var(--them); }
+  .note { align-self:center; text-align:center; color:var(--muted); font-size:13px; }
+  #typing { height:20px; padding:0 16px; }
+  form { display:flex; gap:8px; padding:8px 12px calc(12px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); }
+  input[type=text] { flex:1; min-width:0; font:inherit; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>MCT STRANGER</h1>
+    <span class="muted" id="online">Connecting…</span>
+  </header>
+
+  <section id="welcome">
+    <h2>Talk to a stranger</h2>
+    <p>No account. No saved history.</p>
+    <ul>
+      <li>Never share your name, phone, address, passwords or money.</li>
+      <li>The other person can still screenshot or copy what you type.</li>
+    </ul>
+    <label><input type="checkbox" id="agree"> I am 18 or older and will be respectful</label>
+    <button class="primary" id="start" disabled>Start chatting</button>
+  </section>
+
+  <section id="chat" hidden>
+    <div id="status" class="muted" aria-live="polite"></div>
+    <div id="log" aria-live="polite"></div>
+    <div id="typing" class="muted"></div>
+    <form id="form">
+      <button type="button" id="next">Next</button>
+      <input type="text" id="input" maxlength="500" placeholder="Type a message" autocomplete="off" aria-label="Message">
+      <button class="primary" id="send">Send</button>
+    </form>
+    <div style="display:flex;justify-content:center;gap:8px;padding-bottom:10px">
+      <button id="stop">Stop</button>
+      <button id="report">Report &amp; skip</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let ws, started = false, searching = false, matched = false, banned = false, typingTimer, lastTyping = 0;
+
+function send(data) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(data));
+}
+
+function add(text, cls) {
+  const el = document.createElement('div');
+  el.className = cls === 'note' ? 'note' : 'msg ' + cls;
+  el.textContent = text; // textContent, so strangers can't inject HTML
+  $('log').append(el);
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function state(text, isMatched) {
+  matched = isMatched;
+  $('status').textContent = text;
+  $('input').disabled = $('send').disabled = $('report').disabled = !isMatched;
+  $('typing').textContent = '';
+  $('stop').textContent = searching || matched ? 'Stop' : 'Start';
+  if (isMatched) $('input').focus();
+}
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => { if (started && searching) send({ type: 'find' }); };
+  ws.onclose = () => {
+    if (banned) return;
+    $('online').textContent = 'Reconnecting…';
+    if (matched) add('Connection lost.', 'note');
+    state('Reconnecting…', false);
+    setTimeout(connect, 2000);
+  };
+  ws.onmessage = (event) => {
+    const m = JSON.parse(event.data);
+    if (m.type === 'online') $('online').textContent = m.count + ' online';
+    else if (m.type === 'waiting') state('Looking for someone… keep this page open.', false);
+    else if (m.type === 'matched') {
+      // wipe anything left from the previous chat
+      $('log').replaceChildren();
+      add('You are now chatting with a new stranger. Say hi!', 'note');
+      state('Connected', true);
+    }
+    else if (m.type === 'chat') { $('typing').textContent = ''; add(m.text, 'them'); }
+    else if (m.type === 'sent') add(m.text, 'me');
+    else if (m.type === 'typing') {
+      $('typing').textContent = 'Stranger is typing…';
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => { $('typing').textContent = ''; }, 2000);
+    }
+    else if (m.type === 'left') { $('log').replaceChildren(); add('Stranger left. Finding someone new…', 'note'); }
+    else if (m.type === 'stopped') { $('log').replaceChildren(); state('Stopped. Press Start to chat again.', false); }
+    else if (m.type === 'slow') add('Slow down a little.', 'note');
+    else if (m.type === 'banned') {
+      banned = true;
+      $('welcome').hidden = true;
+      $('chat').hidden = false;
+      $('log').replaceChildren();
+      state('You were blocked for an hour after several reports.', false);
+      $('next').disabled = $('stop').disabled = true;
+    }
+  };
+}
+
+$('agree').onchange = () => { $('start').disabled = !$('agree').checked; };
+$('start').onclick = () => {
+  started = searching = true;
+  $('welcome').hidden = true;
+  $('chat').hidden = false;
+  state('Looking for someone…', false);
+  send({ type: 'find' });
+};
+$('next').onclick = () => {
+  searching = true;
+  $('log').replaceChildren();
+  state('Looking for someone…', false);
+  send({ type: 'next' });
+};
+$('stop').onclick = () => {
+  searching = !(searching || matched);
+  if (searching) { state('Looking for someone…', false); send({ type: 'find' }); }
+  else send({ type: 'stop' });
+};
+$('report').onclick = () => {
+  if (!confirm('Report this person and skip?')) return;
+  $('log').replaceChildren();
+  state('Looking for someone…', false);
+  send({ type: 'report' });
+};
+$('form').onsubmit = (event) => {
+  event.preventDefault();
+  const text = $('input').value.trim();
+  if (!text || !matched) return;
+  send({ type: 'chat', text });
+  $('input').value = '';
+};
+$('input').oninput = () => {
+  if (matched && Date.now() - lastTyping > 1000) { lastTyping = Date.now(); send({ type: 'typing' }); }
+};
+
+connect();
+</script>
+</body>
+</html>
